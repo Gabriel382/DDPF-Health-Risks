@@ -1,0 +1,1 @@
+CLI compact CPU inference, two model families, deterministic sample, explicit ontology, resume and timing report: PASS
