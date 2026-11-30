@@ -168,18 +168,63 @@ class StaticContext:
     def close(self):
         if self.driver:self.driver.close()
 
+# Source/edge provenance still uses the stricter REF gate in data.validate.
+# A lowercase relative pronoun in a controlled-vocabulary label is not an official reference.
+PROMPT_REF=re.compile(r'\bWHO\b|\bECDC\b|(?i:who\.int|world health organization|\bDON\d+\b|\bisReported\b|ecdc\.europa\.eu)')
+
+def prompt_marker(value):
+    m=PROMPT_REF.search(json.dumps(value,ensure_ascii=False))
+    return m.group(0) if m else None
+
 def selected_facts(e,fi,cfg):return [fi[x] for x in e['fact_ids'][:cfg['max_facts']]]
+
+def fact_views(f,ni):
+    properties={k:v for k,v in f['properties'].items() if k in ('intensity','frequency','degree','collection_periods','relation_type','period_intensities')}
+    flat={'fact_id':f['fact_id'],'text':fact_text(f,ni)+' '+json.dumps(properties,sort_keys=True,ensure_ascii=False)}
+    structured={'fact_id':f['fact_id'],'subject':f['subject'],'subject_label':ni[f['subject']]['label'],'subject_type':ni[f['subject']].get('type'),'predicate':f['predicate'],'object':f['object'],'object_label':ni[f['object']]['label'],'object_type':ni[f['object']].get('type'),'properties':properties,'kind':f['kind']}
+    return flat,structured
+
+def prompt_fact_views(e,fi,ni,cfg):
+    # The same eligible fact IDs are used in flat/structured/full/shuffled conditions.
+    kept=[];excluded=[]
+    for f in selected_facts(e,fi,cfg):
+        flat,structured=fact_views(f,ni);marker=prompt_marker(flat) or prompt_marker(structured)
+        if marker:excluded.append({'fact_id':f['fact_id'],'marker':marker,'kind':'observed_label_or_payload'})
+        else:kept.append((flat,structured))
+    return kept,excluded
+
+def prompt_static_facts(e,static):
+    kept=[];excluded=[]
+    for f in static.get(e['observation_id'],[]):
+        marker=prompt_marker(f)
+        if marker:excluded.append({'fact_id':f['fact_id'],'marker':marker,'kind':'static_context'})
+        else:kept.append(f)
+    return kept,excluded
+
 def block(e,fi,ni,cfg,condition,static,donor=None):
-    e2=donor or e;fs=selected_facts(e2,fi,cfg)
+    e2=donor or e
     metadata={'country':e['country_label'],'collection_interval':[e['collection_start'],e['collection_end']],'occurrence_interval':[e.get('occurrence_start'),e.get('occurrence_end')],'modality':e['modality'],'granularity':e['RE_level'],'availability_basis':e['availability_basis'],'chronology_basis':e.get('chronology_basis','occurrence')}
     d={'metadata':metadata}
     if condition=='C0':return d,[]
-    if condition=='C1':d['facts']=[{'fact_id':f['fact_id'],'text':fact_text(f,ni)+' '+json.dumps({k:v for k,v in f['properties'].items() if k in ('intensity','frequency','degree','collection_periods','relation_type','period_intensities')},sort_keys=True,ensure_ascii=False)} for f in fs]
-    else:
-        d['facts']=[{'fact_id':f['fact_id'],'subject':f['subject'],'subject_label':ni[f['subject']]['label'],'subject_type':ni[f['subject']].get('type'),'predicate':f['predicate'],'object':f['object'],'object_label':ni[f['object']]['label'],'object_type':ni[f['object']].get('type'),'properties':{k:v for k,v in f['properties'].items() if k in ('intensity','frequency','degree','collection_periods','relation_type','period_intensities')},'kind':f['kind']} for f in fs]
+    views,_=prompt_fact_views(e2,fi,ni,cfg)
+    d['facts']=[v[0 if condition=='C1' else 1] for v in views]
     if condition in ('C3','C4','C5','C3_no_guard','C3_no_inference'):
-        d['static_facts']=[x for x in static.get(e2['observation_id'],[]) if condition!='C3_no_inference' or x['kind']!='inferred_rdfs']
-    return d,[f['fact_id'] for f in fs]
+        kept,_=prompt_static_facts(e2,static)
+        d['static_facts']=[x for x in kept if condition!='C3_no_inference' or x['kind']!='inferred_rdfs']
+    return d,[v[1]['fact_id'] for v in views]
+
+def audit_prompt_blocks(out,ei,fi,ni,cfg,static):
+    rows=[]
+    for i,e in sorted(ei.items()):
+        kept,excluded=prompt_fact_views(e,fi,ni,cfg);sk,se=prompt_static_facts(e,static)
+        rows.append({'observation_id':i,'observed_facts_in_prompt':len(kept),'static_facts_in_prompt':len(sk),'excluded':excluded+se})
+        for cond in ('C0','C1','C2','C3'):
+            x,_=block(e,fi,ni,cfg,cond,static)
+            if marker:=prompt_marker(x):raise ValueError(f'residual reserved reference marker {marker!r} in observation {i}, condition {cond}; inspect source and metadata')
+    jsonl(out/'prompt_reference_audit.jsonl',rows)
+    audit={'observations':len(rows),'observations_with_excluded_prompt_facts':sum(bool(x['excluded']) for x in rows),'excluded_observed_fact_instances':sum(f['kind']=='observed_label_or_payload' for x in rows for f in x['excluded']),'excluded_static_fact_instances':sum(f['kind']=='static_context' for x in rows for f in x['excluded']),'note':'Prompt-only conservative filtering of reserved markers; original graph and retrieval embeddings unchanged. This check is not proof of reference independence.'}
+    dump(out/'prompt_reference_audit.json',audit);print('Prompt reference audit:',json.dumps(audit),flush=True)
+    return audit
 
 def anonymize(payload,seed):
     # Consistent entity aliases and date shift across both inputs; no original names/IDs.
@@ -301,7 +346,7 @@ def run_models(root,out,ei,fi,ni,cfg,client,pairs,static,scope,violations=None):
                 x,aid=block(a,fi,ni,cfg,cond,static,d1);y,bid=block(b,fi,ni,cfg,cond,static,d2)
                 payload={'observation_a':x,'observation_b':y}
                 if cond=='C4':payload=anonymize(payload,s)
-                if REF.search(json.dumps(payload,ensure_ascii=False)):raise ValueError('reserved reference marker in prompt payload')
+                if marker:=prompt_marker(payload):raise ValueError(f'residual reserved reference marker {marker!r} in pair {p["pair_id"]}, condition {variant}')
                 raw=client.call(model,TASK,payload,SCHEMA,check_answer,budget=512)
                 static_ids=[f['fact_id'] for z in (x,y) for f in z.get('static_facts',[])]
                 if cond in ('C3','C4','C5','C3_no_inference'):validated,reasons=guard(a,b,raw,aid,bid,static_ids,violations)

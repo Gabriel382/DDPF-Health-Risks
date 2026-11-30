@@ -20,7 +20,8 @@ if ! $explicit; then
  actual=$(sha256sum "$ontology" | cut -d' ' -f1)
  [[ "$actual" = 339f563bd73c3e817483ca21ebec9f92e60b32889a2915c6524f9f56899790ce ]] || { echo 'Published ontology hash differs from supplied server log. Review and pass --ontology explicitly.' >&2; exit 1; }
 fi
-BASE=outputs/realdata/reviewer_revision_v83_cpu
+BASE=outputs/realdata/reviewer_revision_v834_cpu
+PREVIOUS=outputs/realdata/reviewer_revision_v83_cpu
 OLD=outputs/realdata/reviewer_revision_v8_ddpf_final/HIST_sentence_full
 GOLD=data/reviewer_v8_ddpf/gold_final/HIST_sentence
 R=(python -m scripts.realdata.reviewer_v83_ddpf.runner)
@@ -35,7 +36,7 @@ RUN="$BASE/$stage"; mkdir -p "$RUN"
 python -m unittest discover -s tests/realdata -p test_reviewer_v83_ddpf.py -v
 # Do not copy manifests or predictions between studies. Copy only cache records,
 # preserving key separation between compact and legacy inference protocols.
-python -m scripts.realdata.reviewer_v83_ddpf.cache_util "$RUN" "$OLD" "$BASE/pilot" "$BASE/matrix" "$BASE/core"
+python -m scripts.realdata.reviewer_v83_ddpf.cache_util "$RUN" "$OLD" "$BASE/pilot" "$BASE/matrix" "$BASE/core" "$PREVIOUS/pilot" "$PREVIOUS/matrix" "$PREVIOUS/core" "$PREVIOUS/full"
 "${R[@]}" --full --exploratory --neo4j --ontology "$ontology" --config "$config" --out "$RUN" "${args[@]}" "${pull[@]}"
 python -m scripts.realdata.reviewer_v83_ddpf.cache_util --report "$RUN"
 printf '\nResults: %s\nReference annotation directory (unchanged): %s\n' "$RUN" "$GOLD"

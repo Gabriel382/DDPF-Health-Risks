@@ -109,3 +109,21 @@ class TestCPU(unittest.TestCase):
                 a=c.call('qwen3:4b','task',{'metadata':{}},SCHEMA,check_answer);self.assertEqual(a['relation'],'related_only');self.assertEqual(post.call_args.kwargs['json']['options']['num_thread'],20);self.assertFalse(post.call_args.kwargs['json']['think'])
                 c.call('qwen3:4b','task',{'metadata':{}},SCHEMA,check_answer);self.assertEqual(post.call_count,1);self.assertTrue(c.last_usage['cache_hit'])
             c.close()
+
+
+class TestReferencePrompt(unittest.TestCase):
+    def test_lowercase_pronoun_and_explicit_markers(self):
+        self.assertIsNone(prompt_marker({'label':'People who experience fever'}))
+        for x in ('WHO','ECDC','WHO.int/report','DON233','isReported','World Health Organization'):
+            self.assertTrue(prompt_marker({'label':x}))
+    def test_all_conditions_share_filtered_fact_ids(self):
+        ei,fi,ni=validate(*make());e=next(iter(ei.values()));keep,drop=e['fact_ids'];ni[fi[keep]['subject']]['label']='People who have fever';ni[fi[drop]['subject']]['label']='WHO report DON233'
+        static={e['observation_id']:[{'fact_id':'S1','kind':'static_kg','neighbor_label':'WHO'},{'fact_id':'S2','kind':'static_kg','neighbor_label':'Fever'}]}
+        for c in ('C1','C2','C3','C4','C5','C3_no_inference'):
+            x,ids=block(e,fi,ni,CFG,c,static);self.assertEqual(ids,[keep]);self.assertIsNone(prompt_marker(x))
+        x,_=block(e,fi,ni,CFG,'C3',static);self.assertEqual([f['fact_id'] for f in x['static_facts']],['S2'])
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d);audit=audit_prompt_blocks(out,ei,fi,ni,CFG,static);self.assertEqual(audit['excluded_observed_fact_instances'],1);self.assertEqual(audit['excluded_static_fact_instances'],1);self.assertTrue((out/'prompt_reference_audit.jsonl').is_file())
+    def test_unexpected_metadata_marker_still_blocks(self):
+        ei,fi,ni=validate(*make());next(iter(ei.values()))['country_label']='DON233'
+        with tempfile.TemporaryDirectory() as d:self.assertRaises(ValueError,audit_prompt_blocks,Path(d),ei,fi,ni,CFG,{})

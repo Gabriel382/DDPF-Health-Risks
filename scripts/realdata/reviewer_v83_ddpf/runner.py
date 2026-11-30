@@ -131,6 +131,7 @@ def inference(a,root,out,cfg):
         for name,rows in baseline_rows(ei,pairs,cfg,fi).items():meta['variants'][name]=write_variant(out,name,ei,rows,cfg)
         if a.full:
             for name,rows in natural_baselines(ei,read_jsonl(out/'eligible_pairs.jsonl'),cfg,fi).items():meta['variants'][name]=write_variant(out,name,ei,rows,cfg)
+        meta['prompt_reference_audit']=audit_prompt_blocks(out,ei,fi,ni,run_cfg,static)
         meta['variants'].update(run_models(root,out,ei,fi,ni,run_cfg,client,pairs,static,scope,violations))
         meta['status']='COMPLETE_WITH_MISSING' if any(v['technical_missing'] for v in meta['variants'].values()) else 'COMPLETE';meta['elapsed_seconds_this_execution']=time.monotonic()-start;meta['new_llm_calls']=client.calls;meta['api_attempts_this_execution']=getattr(client,'attempts',None);meta['api_attempt_seconds_this_execution']=getattr(client,'total_attempt_seconds',None)
         dump(out/'run_manifest.json',meta);report(out,meta);print(json.dumps({'status':meta['status'],'output':str(out),'new_llm_calls':client.calls,'elapsed_seconds':meta['elapsed_seconds_this_execution']},indent=2))
